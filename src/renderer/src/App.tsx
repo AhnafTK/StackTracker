@@ -120,9 +120,11 @@ function App(): React.JSX.Element {
   return (
     // Two columns: the chart and holdings on the left (scrolling on their own),
     // and a fixed sidebar of totals on the right. On narrow windows they stack.
-    <main className="h-full lg:flex">
+    // The left column grows to fill wide and fullscreen windows. Past 112rem the
+    // whole layout stops growing and is centered, so both sides stay even.
+    <main className="mx-auto h-full max-w-[112rem] lg:flex">
       <div className="min-w-0 flex-1 px-8 py-8 lg:overflow-y-auto">
-        <div className="mx-auto flex max-w-4xl flex-col gap-8">
+        <div className="flex flex-col gap-8">
           <StackChart
             holdings={holdings}
             prices={prices}
