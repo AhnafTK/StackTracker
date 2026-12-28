@@ -15,9 +15,13 @@ interface Props {
   /** Pass a holding to edit it; leave undefined to add a new one. */
   initialHolding?: Holding
   prices: SpotPrices | null
+  /** Why the last save, undo or delete failed, if it did. */
+  saveError: string | null
   onSave: (holding: NewHolding) => void
   /** Only passed when editing: deletes the holding being edited. */
   onDelete?: () => void
+  /** Only passed when editing something still owned: opens the Sell form for it. */
+  onSell?: () => void
   onClose: () => void
 }
 
@@ -121,8 +125,10 @@ function today(): string {
 function AddHoldingModal({
   initialHolding,
   prices,
+  saveError,
   onSave,
   onDelete,
+  onSell,
   onClose
 }: Props): React.JSX.Element {
   const first = PRESETS.silver[0]
@@ -210,6 +216,7 @@ function AddHoldingModal({
 
   function submit(e: React.FormEvent): void {
     e.preventDefault() // stop the browser from reloading the page
+    setError(null)
 
     if (name.trim() === '') return setError('Enter a name.')
     if (!(weightNum > 0)) return setError('Weight must be a number greater than 0.')
@@ -218,6 +225,9 @@ function AddHoldingModal({
     if (!Number.isInteger(quantityNum) || quantityNum < 1)
       return setError('Quantity must be a whole number, 1 or more.')
     if (!priceValid) return setError('Enter the price you paid per item.')
+
+    if (initialHolding?.soldDate && purchaseDate > initialHolding.soldDate)
+      return setError('Purchase date must be on or before the day it was sold.')
 
     onSave({
       metal,
@@ -456,31 +466,33 @@ function AddHoldingModal({
             </div>
           </div>
 
-          {/* Live value preview */}
-          <div className="flex items-end justify-between rounded-xl bg-neutral-950/70 px-4 py-4">
-            <div>
-              <p className="text-sm text-neutral-400">Value at spot</p>
-              <p className="mt-1 text-2xl font-semibold tabular-nums">
-                {value === null ? '—' : formatMoney(value)}
-              </p>
-            </div>
-            {paid !== null && (
-              <div className="text-right text-sm tabular-nums">
-                <p className="text-neutral-400">vs. paid {formatMoney(paid)}</p>
-                {gain !== null && (
-                  <p
-                    className={`mt-1 font-medium ${gain >= 0 ? 'text-emerald-400' : 'text-red-400'}`}
-                  >
-                    {signed(gain, formatMoney(Math.abs(gain)))}
-                    {gainPct !== null &&
-                      ` (${signed(gainPct, `${Math.abs(gainPct).toFixed(1)}%`)})`}
-                  </p>
-                )}
+          {/* Live value preview (not for something already sold) */}
+          {!initialHolding?.soldDate && (
+            <div className="flex items-end justify-between rounded-xl bg-neutral-950/70 px-4 py-4">
+              <div>
+                <p className="text-sm text-neutral-400">Value at spot</p>
+                <p className="mt-1 text-2xl font-semibold tabular-nums">
+                  {value === null ? '—' : formatMoney(value)}
+                </p>
               </div>
-            )}
-          </div>
+              {paid !== null && (
+                <div className="text-right text-sm tabular-nums">
+                  <p className="text-neutral-400">vs. paid {formatMoney(paid)}</p>
+                  {gain !== null && (
+                    <p
+                      className={`mt-1 font-medium ${gain >= 0 ? 'text-emerald-400' : 'text-red-400'}`}
+                    >
+                      {signed(gain, formatMoney(Math.abs(gain)))}
+                      {gainPct !== null &&
+                        ` (${signed(gainPct, `${Math.abs(gainPct).toFixed(1)}%`)})`}
+                    </p>
+                  )}
+                </div>
+              )}
+            </div>
+          )}
 
-          {error && <p className="text-sm text-red-400">{error}</p>}
+          {(error ?? saveError) && <p className="text-sm text-red-400">{error ?? saveError}</p>}
         </div>
 
         {confirmingDelete && onDelete ? (
@@ -511,6 +523,15 @@ function AddHoldingModal({
                 className="mr-auto rounded-lg px-3 py-2.5 text-sm font-medium text-red-400 hover:bg-red-500/10"
               >
                 Delete
+              </button>
+            )}
+            {onSell && (
+              <button
+                type="button"
+                onClick={onSell}
+                className="rounded-lg border border-neutral-700 px-4 py-2.5 text-sm font-medium text-neutral-200 hover:bg-neutral-800 hover:text-white"
+              >
+                Sell…
               </button>
             )}
             <button
@@ -562,7 +583,7 @@ function Chip({
   )
 }
 
-function StepButton({
+export function StepButton({
   label,
   onClick,
   children

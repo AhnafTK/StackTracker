@@ -2,8 +2,25 @@
 
 // The types and value math are shared with the main process, so they live in src/shared.
 import type { Holding } from '../../shared/types'
-export type { Form, Holding, Metal, NewHolding, SpotPrices, WeightUnit } from '../../shared/types'
-export { holdingValue, pureOunces, stackTotals, weightInOunces } from '../../shared/calc'
+export type {
+  Form,
+  Holding,
+  Metal,
+  NewHolding,
+  NewSale,
+  SpotPrices,
+  WeightUnit
+} from '../../shared/types'
+export {
+  holdingValue,
+  isSold,
+  localDate,
+  pureOunces,
+  saleResult,
+  salesTotals,
+  stackTotals,
+  weightInOunces
+} from '../../shared/calc'
 
 export function formatMoney(amount: number): string {
   return new Intl.NumberFormat('en-US', {
@@ -15,6 +32,22 @@ export function formatMoney(amount: number): string {
 /** Formats a whole-cents amount, e.g. 3650 → "$36.50". */
 export function formatCents(cents: number): string {
   return formatMoney(cents / 100)
+}
+
+/** A gain or loss with its sign, e.g. "+$12.00 (+4.1%)". The percentage needs a cost above 0. */
+export function formatGain(gain: number, cost: number): string {
+  const sign = gain >= 0 ? '+' : '−'
+  const pct = cost > 0 ? ` (${sign}${Math.abs((gain / cost) * 100).toFixed(1)}%)` : ''
+  return `${sign}${formatMoney(Math.abs(gain))}${pct}`
+}
+
+/** Formats a "YYYY-MM-DD" date for reading, e.g. "Jun 3, 2026". */
+export function formatDate(date: string): string {
+  return new Date(`${date}T00:00:00`).toLocaleDateString(undefined, {
+    month: 'short',
+    day: 'numeric',
+    year: 'numeric'
+  })
 }
 
 /** Turns a dollar amount the user typed (36.5) into whole cents (3650). */

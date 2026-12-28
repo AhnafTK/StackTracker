@@ -2,7 +2,16 @@
 // Uses node:sqlite, which is built into the Node.js that ships with Electron.
 import { DatabaseSync } from 'node:sqlite'
 import { randomUUID } from 'node:crypto'
-import type { DailyPrice, Holding, Metal, NewHolding, StackSnapshot } from '../shared/types'
+import { localDate } from '../shared/calc'
+import type {
+  DailyPrice,
+  Holding,
+  Metal,
+  NewHolding,
+  NewSale,
+  SaleDetails,
+  StackSnapshot
+} from '../shared/types'
 
 let db: DatabaseSync | null = null
 
@@ -141,6 +150,18 @@ const MIGRATIONS: Array<(db: DatabaseSync) => void> = [
       UPDATE holdings SET form = 'bar'
         WHERE form = 'coin' AND (${words} LIKE '% bar %' OR ${words} LIKE '% bars %');
     `)
+  },
+
+  // Version 5: when a holding was sold and for how much. Both are empty while you
+  // still own it. Selling only some of a holding splits it into two rows.
+  (db) => {
+    db.exec(`
+      ALTER TABLE holdings ADD COLUMN sold_date TEXT;
+      ALTER TABLE holdings
+        ADD COLUMN sold_price_per_item_cents INTEGER
+          CHECK (sold_price_per_item_cents >= 0)
+          CHECK ((sold_date IS NULL) = (sold_price_per_item_cents IS NULL));
+    `)
   }
 ]
 
@@ -200,7 +221,9 @@ const SELECT_HOLDING = `
     quantity,
     price_per_item_cents AS pricePerItemCents,
     purchase_date AS purchaseDate,
-    created_at AS createdAt
+    created_at AS createdAt,
+    sold_date AS soldDate,
+    sold_price_per_item_cents AS soldPricePerItemCents
   FROM holdings
 `
 
@@ -243,6 +266,9 @@ export function addHolding(holding: NewHolding): Holding {
 }
 
 export function updateHolding(id: string, holding: NewHolding): Holding {
+  const { soldDate } = getHolding(id)
+  if (soldDate) checkSoldAfterPurchase(soldDate, holding.purchaseDate)
+
   const result = database()
     .prepare(
       `UPDATE holdings
@@ -279,6 +305,113 @@ export function updateHolding(id: string, holding: NewHolding): Holding {
 
 export function deleteHolding(id: string): void {
   database().prepare('DELETE FROM holdings WHERE id = ?').run(id)
+}
+
+// ---------------------------------------------------------------------------
+// Selling
+// ---------------------------------------------------------------------------
+
+/**
+ * Records a sale. Selling every item marks the holding as sold. Selling only some
+ * splits it: the holding keeps the rest, and the sold items become their own
+ * holding with the same purchase details, so past days still count all of them.
+ */
+export function sellHolding(id: string, sale: NewSale): void {
+  const holding = getHolding(id)
+  if (holding.soldDate) throw new Error('Holding is already sold')
+  if (sale.quantity > holding.quantity) throw new Error('Cannot sell more than you own')
+  checkSoldAfterPurchase(sale.soldDate, holding.purchaseDate)
+
+  if (sale.quantity === holding.quantity) {
+    setSale(id, sale)
+    return
+  }
+
+  transaction(() => {
+    const soldId = randomUUID()
+    database()
+      .prepare(
+        `INSERT INTO holdings (
+          id, metal, form, name, weight, unit, purity,
+          quantity, price_per_item_cents, purchase_date, created_at
+        )
+        SELECT
+          ?, metal, form, name, weight, unit, purity,
+          ?, price_per_item_cents, purchase_date, created_at
+        FROM holdings WHERE id = ?`
+      )
+      .run(soldId, sale.quantity, id)
+    setSale(soldId, sale)
+    setQuantity(id, holding.quantity - sale.quantity)
+  })
+}
+
+/** Corrects the date or price of a sale already recorded. */
+export function updateSale(id: string, sale: SaleDetails): void {
+  const holding = getHolding(id)
+  if (!holding.soldDate) throw new Error('Holding is not sold')
+  checkSoldAfterPurchase(sale.soldDate, holding.purchaseDate)
+  setSale(id, sale)
+}
+
+/**
+ * Takes a sale back, so the items are owned again. If they were split off a
+ * holding that still has the same details, they are put back into it.
+ */
+export function undoSale(id: string): void {
+  const sold = getHolding(id)
+  if (!sold.soldDate) throw new Error('Holding is not sold')
+
+  const original = getHoldings().find(
+    (h) =>
+      !h.soldDate &&
+      h.createdAt === sold.createdAt &&
+      h.metal === sold.metal &&
+      h.form === sold.form &&
+      h.name === sold.name &&
+      h.weight === sold.weight &&
+      h.unit === sold.unit &&
+      h.purity === sold.purity &&
+      h.pricePerItemCents === sold.pricePerItemCents &&
+      h.purchaseDate === sold.purchaseDate
+  )
+
+  if (!original) {
+    setSale(id, null)
+    return
+  }
+  transaction(() => {
+    setQuantity(original.id, original.quantity + sold.quantity)
+    deleteHolding(id)
+  })
+}
+
+function setSale(id: string, sale: SaleDetails | null): void {
+  database()
+    .prepare('UPDATE holdings SET sold_date = ?, sold_price_per_item_cents = ? WHERE id = ?')
+    .run(sale?.soldDate ?? null, sale?.soldPricePerItemCents ?? null, id)
+}
+
+function setQuantity(id: string, quantity: number): void {
+  database().prepare('UPDATE holdings SET quantity = ? WHERE id = ?').run(quantity, id)
+}
+
+function checkSoldAfterPurchase(soldDate: string, purchaseDate: string | null): void {
+  if (purchaseDate && soldDate < purchaseDate)
+    throw new Error('Sale date is before the purchase date')
+}
+
+/** Runs several changes as one: if any of them fails, none are kept. */
+function transaction(run: () => void): void {
+  const db = database()
+  db.exec('BEGIN')
+  try {
+    run()
+    db.exec('COMMIT')
+  } catch (error) {
+    db.exec('ROLLBACK')
+    throw error
+  }
 }
 
 // ---------------------------------------------------------------------------
@@ -409,6 +542,29 @@ export function validateHolding(input: unknown): NewHolding {
     pricePerItemCents: h.pricePerItemCents as number,
     purchaseDate: h.purchaseDate as string | null
   }
+}
+
+/** Checks the date and price of a sale sent from the UI. */
+export function validateSaleDetails(input: unknown): SaleDetails {
+  const s = (input ?? {}) as Record<string, unknown>
+  if (typeof s.soldDate !== 'string' || !/^\d{4}-\d{2}-\d{2}$/.test(s.soldDate))
+    throw new Error('Invalid sale: soldDate must be YYYY-MM-DD')
+  if (s.soldDate > localDate()) throw new Error('Invalid sale: soldDate is in the future')
+  if (!Number.isInteger(s.soldPricePerItemCents) || (s.soldPricePerItemCents as number) < 0)
+    throw new Error('Invalid sale: soldPricePerItemCents must be a whole number, 0 or more')
+  return {
+    soldDate: s.soldDate,
+    soldPricePerItemCents: s.soldPricePerItemCents as number
+  }
+}
+
+/** Checks a new sale sent from the UI: its date, price and number of items. */
+export function validateSale(input: unknown): NewSale {
+  const details = validateSaleDetails(input)
+  const { quantity } = input as Record<string, unknown>
+  if (!Number.isInteger(quantity) || (quantity as number) < 1)
+    throw new Error('Invalid sale: quantity must be a whole number, 1 or more')
+  return { ...details, quantity: quantity as number }
 }
 
 export function validateId(input: unknown): string {

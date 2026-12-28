@@ -28,7 +28,12 @@ export function holdingValue(
   return pureOunces(h) * prices[h.metal]
 }
 
-/** Total value and total paid for a list of holdings, both in whole cents. */
+/** Whether a holding has been sold. Sold holdings only count towards past days. */
+export function isSold(h: Pick<Holding, 'soldDate'>): boolean {
+  return Boolean(h.soldDate)
+}
+
+/** Total value and total paid for the holdings still owned, both in whole cents. */
 export function stackTotals(
   holdings: Holding[],
   prices: SpotPrices
@@ -36,10 +41,33 @@ export function stackTotals(
   let value = 0
   let costCents = 0
   for (const h of holdings) {
+    if (isSold(h)) continue
     value += holdingValue(h, prices)
     costCents += h.pricePerItemCents * h.quantity
   }
   return { valueCents: Math.round(value * 100), costCents }
+}
+
+/** What a sold holding brought in, what it had cost, and the difference, in whole cents. */
+export function saleResult(
+  h: Pick<Holding, 'pricePerItemCents' | 'soldPricePerItemCents' | 'quantity'>
+): { proceedsCents: number; costCents: number; profitCents: number } {
+  const proceedsCents = (h.soldPricePerItemCents ?? 0) * h.quantity
+  const costCents = h.pricePerItemCents * h.quantity
+  return { proceedsCents, costCents, profitCents: proceedsCents - costCents }
+}
+
+/** Total cost and profit (negative for a loss) of everything sold, in whole cents. */
+export function salesTotals(holdings: Holding[]): { costCents: number; profitCents: number } {
+  let costCents = 0
+  let profitCents = 0
+  for (const h of holdings) {
+    if (!isSold(h)) continue
+    const sale = saleResult(h)
+    costCents += sale.costCents
+    profitCents += sale.profitCents
+  }
+  return { costCents, profitCents }
 }
 
 /** Today's date on this computer as "YYYY-MM-DD" ('en-CA' happens to use that format). */
@@ -82,13 +110,14 @@ export interface ValuePoint {
  * The stack's value on every day from the first holding (or first saved
  * snapshot) up to today, for the chart.
  *
- * - Each past day is worked out from the holdings owned that day (by start
- *   date) × that day's price. Days with no price (weekends, holidays) use the
+ * - Each past day is worked out from the holdings owned that day (from the start
+ *   date until the day before it was sold) × that day's price. Days with no price (weekends, holidays) use the
  *   most recent earlier price.
  * - If a needed price isn't known yet (e.g. no history fetched), the day's
  *   saved snapshot is used instead, and days with neither are left out.
  * - Today uses the live prices, so the line ends at the current total.
- * - Each point also has that day's cost basis, which steps up on each purchase date.
+ * - Each point also has that day's cost basis, which steps up on each purchase date
+ *   and down on each sale.
  */
 export function buildValueSeries(
   holdings: Holding[],
@@ -122,7 +151,8 @@ export function buildValueSeries(
       }
     }
 
-    const owned = starts.filter((s) => s.start <= date).map((s) => s.holding)
+    const started = starts.filter((s) => s.start <= date).map((s) => s.holding)
+    const owned = started.filter((h) => !h.soldDate || date < h.soldDate)
     const pricesKnown = owned.every((h) => lastPrice[h.metal] !== undefined)
 
     if (owned.length > 0 && pricesKnown) {
@@ -132,6 +162,8 @@ export function buildValueSeries(
       )
       const cost = owned.reduce((sum, h) => sum + h.pricePerItemCents * h.quantity, 0) / 100
       points.push({ date, value, cost })
+    } else if (started.length > 0 && owned.length === 0) {
+      points.push({ date, value: 0, cost: 0 }) // everything had been sold by this day
     } else {
       const snapshot = snapshotByDate.get(date)
       if (snapshot) {

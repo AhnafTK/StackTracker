@@ -4,7 +4,7 @@
 // never opened or changed, and nothing from the demo is saved. Every launch
 // produces exactly the same data (the "random" numbers come from a fixed seed),
 // and nothing is fetched from the internet.
-import { addHolding, saveCoverage, savePrices } from './database'
+import { addHolding, saveCoverage, savePrices, sellHolding } from './database'
 import { addDays, daysBefore, localDate, weightInOunces } from '../shared/calc'
 import type { DailyPrice, Form, Metal, NewHolding, SpotPrices, WeightUnit } from '../shared/types'
 
@@ -29,6 +29,8 @@ interface SampleHolding {
   daysAgo: number
   /** Dealer premium over the metal's value, e.g. 0.08 = 8%. */
   premium: number
+  /** Some of them sold later, at that day's price plus (or minus) a premium. */
+  sold?: { quantity: number; daysAgo: number; premium: number }
 }
 
 // Bought gradually over the past year, like a real stack.
@@ -64,7 +66,8 @@ const SAMPLE_HOLDINGS: SampleHolding[] = [
     purity: 0.999,
     quantity: 30,
     daysAgo: 320,
-    premium: 0.05
+    premium: 0.05,
+    sold: { quantity: 10, daysAgo: 45, premium: -0.02 }
   },
   {
     name: 'PAMP Suisse 10 oz Bar',
@@ -192,7 +195,17 @@ export function seedDemoData(): SpotPrices {
       pricePerItemCents: Math.round(pureOunces * spot * (1 + s.premium) * 100),
       purchaseDate
     }
-    addHolding(holding)
+    const { id } = addHolding(holding)
+
+    if (s.sold) {
+      const soldDate = daysBefore(today, s.sold.daysAgo)
+      const soldSpot = priceOnOrBefore(priceOn[s.metal], soldDate)
+      sellHolding(id, {
+        quantity: s.sold.quantity,
+        soldDate,
+        soldPricePerItemCents: Math.round(pureOunces * soldSpot * (1 + s.sold.premium) * 100)
+      })
+    }
   }
 
   return { ...END_PRICE }

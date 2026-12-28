@@ -1,7 +1,11 @@
 import {
+  formatDate,
+  formatGain,
   formatMoney,
   holdingValue,
   iconLabel,
+  isSold,
+  saleResult,
   weightInOunces,
   type Holding,
   type SpotPrices
@@ -13,10 +17,25 @@ interface Props {
   onAddClick: () => void
   /** Clicking a row opens it for editing (deleting is done from there too). */
   onEdit: (holding: Holding) => void
+  /** Clicking a sold row opens its sale. */
+  onEditSale: (holding: Holding) => void
 }
 
-// The list of holdings: one row per holding with its value and profit/loss.
-function HoldingsList({ holdings, prices, onAddClick, onEdit }: Props): React.JSX.Element {
+// The list of holdings: one row per holding with its value and profit/loss,
+// then anything sold, with what it sold for and the profit made.
+function HoldingsList({
+  holdings,
+  prices,
+  onAddClick,
+  onEdit,
+  onEditSale
+}: Props): React.JSX.Element {
+  const owned = holdings.filter((h) => !isSold(h))
+  // Most recent sale first.
+  const sold = holdings
+    .filter(isSold)
+    .sort((a, b) => (b.soldDate ?? '').localeCompare(a.soldDate ?? ''))
+
   return (
     <section className="w-full">
       <div className="flex items-center justify-between pb-3">
@@ -29,18 +48,33 @@ function HoldingsList({ holdings, prices, onAddClick, onEdit }: Props): React.JS
         </button>
       </div>
 
-      {holdings.length === 0 ? (
+      {owned.length === 0 ? (
         <p className="rounded-xl border border-dashed border-neutral-800 px-5 py-10 text-center text-sm text-neutral-500">
-          No holdings yet. Click &quot;+ Add holding&quot; to add your first coin or bar.
+          {sold.length === 0
+            ? 'No holdings yet. Click "+ Add holding" to add your first coin or bar.'
+            : 'Everything has been sold. Click "+ Add holding" when you buy again.'}
         </p>
       ) : (
         <ul className="divide-y divide-neutral-800/70">
-          {holdings.map((h) => (
+          {owned.map((h) => (
             <li key={h.id}>
               <HoldingRow holding={h} prices={prices} onClick={() => onEdit(h)} />
             </li>
           ))}
         </ul>
+      )}
+
+      {sold.length > 0 && (
+        <>
+          <h2 className="pb-3 pt-8 text-lg font-semibold">Sold</h2>
+          <ul className="divide-y divide-neutral-800/70">
+            {sold.map((h) => (
+              <li key={h.id}>
+                <SoldRow holding={h} onClick={() => onEditSale(h)} />
+              </li>
+            ))}
+          </ul>
+        </>
       )}
     </section>
   )
@@ -57,18 +91,68 @@ function HoldingRow({
 }): React.JSX.Element {
   const value = prices ? holdingValue(h, prices) : null
   const cost = (h.pricePerItemCents * h.quantity) / 100
-  const gain = value !== null ? value - cost : null
-  const gainPct = gain !== null && cost > 0 ? (gain / cost) * 100 : null
 
   // e.g. "2 × 1 oz gold coin · 0.9999 fine"
   const ounces = Number(weightInOunces(h).toFixed(4))
   const details = `${h.quantity} × ${ounces} oz ${h.metal} ${h.form} · ${h.purity} fine`
 
   return (
+    <Row
+      holding={h}
+      label={`Edit ${h.name}`}
+      details={details}
+      amount={value}
+      gain={value !== null ? value - cost : null}
+      cost={cost}
+      onClick={onClick}
+    />
+  )
+}
+
+function SoldRow({
+  holding: h,
+  onClick
+}: {
+  holding: Holding
+  onClick: () => void
+}): React.JSX.Element {
+  const { proceedsCents, costCents, profitCents } = saleResult(h)
+  return (
+    <Row
+      holding={h}
+      label={`Edit sale of ${h.name}`}
+      details={`${h.quantity} × ${formatMoney((h.soldPricePerItemCents ?? 0) / 100)} · sold ${formatDate(h.soldDate ?? '')}`}
+      amount={proceedsCents / 100}
+      gain={profitCents / 100}
+      cost={costCents / 100}
+      onClick={onClick}
+    />
+  )
+}
+
+/** The layout shared by owned and sold rows: icon, name, an amount and the profit/loss. */
+function Row({
+  holding: h,
+  label,
+  details,
+  amount,
+  gain,
+  cost,
+  onClick
+}: {
+  holding: Holding
+  label: string
+  details: string
+  amount: number | null
+  gain: number | null
+  cost: number
+  onClick: () => void
+}): React.JSX.Element {
+  return (
     <button
       type="button"
       onClick={onClick}
-      aria-label={`Edit ${h.name}`}
+      aria-label={label}
       className="group -mx-3 flex w-[calc(100%+1.5rem)] items-center gap-4 rounded-lg px-3 py-3.5 text-left transition hover:bg-neutral-800/40"
     >
       <HoldingIcon holding={h} />
@@ -80,13 +164,11 @@ function HoldingRow({
 
       <div className="shrink-0 text-right tabular-nums">
         <p className="font-semibold text-neutral-100">
-          {value === null ? '—' : formatMoney(value)}
+          {amount === null ? '—' : formatMoney(amount)}
         </p>
         {gain !== null && (
           <p className={`text-sm ${gain >= 0 ? 'text-green-400' : 'text-red-400'}`}>
-            {gain >= 0 ? '+' : '−'}
-            {formatMoney(Math.abs(gain))}
-            {gainPct !== null && ` (${gain >= 0 ? '+' : '−'}${Math.abs(gainPct).toFixed(1)}%)`}
+            {formatGain(gain, cost)}
           </p>
         )}
       </div>

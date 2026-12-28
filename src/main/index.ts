@@ -13,7 +13,12 @@ import {
   addHolding,
   updateHolding,
   deleteHolding,
+  sellHolding,
+  updateSale,
+  undoSale,
   validateHolding,
+  validateSale,
+  validateSaleDetails,
   validateId,
   saveSnapshot,
   deleteSnapshot,
@@ -171,6 +176,25 @@ app.whenReady().then(() => {
   ipcMain.handle('holdings:delete', (_event, id: unknown) => {
     deleteHolding(validateId(id))
     recordTodaysSnapshot()
+  })
+
+  // Selling can split or merge holdings, so these return the whole updated list.
+  ipcMain.handle('holdings:sell', (_event, id: unknown, sale: unknown) => {
+    sellHolding(validateId(id), validateSale(sale))
+    recordTodaysSnapshot()
+    return getHoldings()
+  })
+
+  ipcMain.handle('holdings:update-sale', (_event, id: unknown, sale: unknown) => {
+    updateSale(validateId(id), validateSaleDetails(sale))
+    recordTodaysSnapshot()
+    return getHoldings()
+  })
+
+  ipcMain.handle('holdings:undo-sale', (_event, id: unknown) => {
+    undoSale(validateId(id))
+    recordTodaysSnapshot()
+    return getHoldings()
   })
 
   // The saved daily snapshots, for the value-over-time chart.

@@ -9,11 +9,20 @@ import {
   XAxis,
   YAxis
 } from 'recharts'
-import { formatMoney, stackTotals, type Holding, type SpotPrices } from '../holdings'
+import {
+  formatDate,
+  formatMoney,
+  isSold,
+  salesTotals,
+  stackTotals,
+  type Holding,
+  type SpotPrices
+} from '../holdings'
 import { buildValueSeries, daysBefore, localDate, type ValuePoint } from '../../../shared/calc'
 import type { DailyPrice, StackSnapshot } from '../../../shared/types'
 
 interface Props {
+  /** Every holding, including sold ones, which still count on the days they were owned. */
   holdings: Holding[]
   prices: SpotPrices | null
   /** Saved daily snapshots, oldest first. */
@@ -43,8 +52,11 @@ function StackChart({ holdings, prices, snapshots, priceHistory }: Props): React
   const totals = prices ? stackTotals(holdings, prices) : null
   const value = totals ? totals.valueCents / 100 : null
   const cost = totals ? totals.costCents / 100 : 0
-  const gain = value !== null ? value - cost : null
-  const gainPct = gain !== null && cost > 0 ? (gain / cost) * 100 : null
+  // "All time" covers what you still own plus what was made or lost on sales.
+  const sales = salesTotals(holdings)
+  const gain = value !== null ? value - cost + sales.profitCents / 100 : null
+  const totalCost = cost + sales.costCents / 100
+  const gainPct = gain !== null && totalCost > 0 ? (gain / totalCost) * 100 : null
 
   // One point per day: past days from holdings × saved prices (or saved snapshots),
   // and today from the live prices, so the line ends at the number shown above it.
@@ -85,7 +97,9 @@ function StackChart({ holdings, prices, snapshots, priceHistory }: Props): React
               {gain >= 0 ? '▲' : '▼'} {formatMoney(Math.abs(gain))}
               {gainPct !== null && ` (${gain >= 0 ? '+' : '−'}${Math.abs(gainPct).toFixed(1)}%)`}
             </span>
-            <span className="text-neutral-500">all time</span>
+            <span className="text-neutral-500">
+              {holdings.some(isSold) ? 'all time, including sales' : 'all time'}
+            </span>
           </>
         ) : (
           <span className="text-neutral-500">&nbsp;</span>
@@ -109,7 +123,7 @@ function StackChart({ holdings, prices, snapshots, priceHistory }: Props): React
                 cursor={{ stroke: MUTED, strokeDasharray: '3 3' }}
                 isAnimationActive={false}
               />
-              {/* What had been paid so far: steps up on each purchase date. */}
+              {/* What had been paid so far: steps up on each purchase date and down on each sale. */}
               <Line
                 type="stepAfter"
                 dataKey="cost"
@@ -185,14 +199,9 @@ function ChartTooltip({
 }): React.JSX.Element | null {
   if (!active || !payload?.length) return null
   const point = payload[0].payload
-  const date = new Date(`${point.date}T00:00:00`).toLocaleDateString(undefined, {
-    month: 'short',
-    day: 'numeric',
-    year: 'numeric'
-  })
   return (
     <div className="rounded-lg border border-neutral-800 bg-neutral-900 px-3 py-2 text-sm shadow-xl">
-      <p className="text-neutral-400">{date}</p>
+      <p className="text-neutral-400">{formatDate(point.date)}</p>
       <p className="font-medium tabular-nums text-neutral-100">{formatMoney(point.value)}</p>
       <p className="tabular-nums text-neutral-500">Cost basis {formatMoney(point.cost)}</p>
     </div>

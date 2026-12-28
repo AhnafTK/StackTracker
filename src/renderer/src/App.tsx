@@ -13,7 +13,14 @@ import SpotUpdated from './components/SpotUpdated'
 import SpotPrices from './components/SpotPrices'
 import HoldingsList from './components/HoldingsList'
 import AddHoldingModal from './components/AddHoldingModal'
-import type { Holding, NewHolding, SpotPrices as Prices } from './holdings'
+import SellModal from './components/SellModal'
+import {
+  isSold,
+  type Holding,
+  type NewHolding,
+  type NewSale,
+  type SpotPrices as Prices
+} from './holdings'
 import type { DailyPrice, StackSnapshot } from '../../shared/types'
 
 function App(): React.JSX.Element {
@@ -24,6 +31,8 @@ function App(): React.JSX.Element {
   const [holdings, setHoldings] = useState<Holding[]>([])
   const [showAddModal, setShowAddModal] = useState(false)
   const [editingHolding, setEditingHolding] = useState<Holding | null>(null)
+  // The holding in the Sell form: one being sold, or a past sale being corrected.
+  const [sellingHolding, setSellingHolding] = useState<Holding | null>(null)
   const [holdingError, setHoldingError] = useState<string | null>(null)
   // Past days' totals for the chart. Today's point is worked out live from `holdings`.
   const [snapshots, setSnapshots] = useState<StackSnapshot[]>([])
@@ -99,7 +108,32 @@ function App(): React.JSX.Element {
   function closeHoldingModal(): void {
     setShowAddModal(false)
     setEditingHolding(null)
+    setSellingHolding(null)
     setHoldingError(null)
+  }
+
+  // Selling can split a holding in two (and undoing can merge it back), so the
+  // database sends back the whole list instead of one holding.
+  async function applySale(change: () => Promise<Holding[]>): Promise<void> {
+    setHoldingError(null)
+
+    try {
+      setHoldings(await change())
+      closeHoldingModal()
+    } catch (error) {
+      console.error(error)
+      setHoldingError(
+        'Could not save the change, so nothing was recorded. If the app was just updated, quit it fully and start it again.'
+      )
+    }
+  }
+
+  function saveSale(holding: Holding, sale: NewSale): Promise<void> {
+    return applySale(() =>
+      isSold(holding)
+        ? window.api.updateSale(holding.id, sale)
+        : window.api.sellHolding(holding.id, sale)
+    )
   }
 
   // Permanently delete a holding from SQLite
@@ -110,7 +144,7 @@ function App(): React.JSX.Element {
       await window.api.deleteHolding(id)
 
       setHoldings((current) => current.filter((holding) => holding.id !== id))
-      setEditingHolding(null)
+      closeHoldingModal()
     } catch (error) {
       console.error(error)
       setHoldingError('Could not delete holding from SQLite.')
@@ -139,13 +173,14 @@ function App(): React.JSX.Element {
             prices={prices}
             onAddClick={() => setShowAddModal(true)}
             onEdit={setEditingHolding}
+            onEditSale={setSellingHolding}
           />
         </div>
       </div>
 
       <aside className="flex flex-col gap-4 px-8 pb-8 lg:w-[25rem] lg:shrink-0 lg:overflow-y-auto lg:py-8 lg:pl-0">
         <StackSummary holdings={holdings} />
-        <AllocationCard holdings={holdings} prices={prices} />
+        <AllocationCard holdings={holdings.filter((h) => !isSold(h))} prices={prices} />
         <div className="flex justify-center pt-2">
           <SpotPrices prices={prices} loading={loadingPrice} onRefresh={refreshPrices} compact />
         </div>
@@ -157,8 +192,34 @@ function App(): React.JSX.Element {
           key={editingHolding?.id ?? 'new'}
           initialHolding={editingHolding ?? undefined}
           prices={prices}
+          saveError={holdingError}
           onSave={saveHolding}
           onDelete={editingHolding ? () => deleteHolding(editingHolding.id) : undefined}
+          onSell={
+            editingHolding && !isSold(editingHolding)
+              ? () => {
+                  setSellingHolding(editingHolding)
+                  setEditingHolding(null)
+                }
+              : undefined
+          }
+          onClose={closeHoldingModal}
+        />
+      )}
+
+      {sellingHolding && (
+        <SellModal
+          key={sellingHolding.id}
+          holding={sellingHolding}
+          prices={prices}
+          saveError={holdingError}
+          onSave={(sale) => saveSale(sellingHolding, sale)}
+          onUndo={() => applySale(() => window.api.undoSale(sellingHolding.id))}
+          onDelete={() => deleteHolding(sellingHolding.id)}
+          onEditPurchase={() => {
+            setEditingHolding(sellingHolding)
+            setSellingHolding(null)
+          }}
           onClose={closeHoldingModal}
         />
       )}

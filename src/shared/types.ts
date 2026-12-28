@@ -34,10 +34,27 @@ export interface Holding {
   purchaseDate: string | null
   /** When it was added to the app, "YYYY-MM-DD HH:MM:SS" (UTC), set by the database. */
   createdAt: string
+  /** The day it was sold, "YYYY-MM-DD", or null if you still own it. */
+  soldDate: string | null
+  /** What you got for ONE item, in whole cents, or null if you still own it. */
+  soldPricePerItemCents: number | null
 }
 
 /** A holding before it's saved, i.e. what the Add/Edit form produces. */
-export type NewHolding = Omit<Holding, 'id' | 'createdAt'>
+export type NewHolding = Omit<Holding, 'id' | 'createdAt' | 'soldDate' | 'soldPricePerItemCents'>
+
+/** When and for how much something was sold. */
+export interface SaleDetails {
+  /** "YYYY-MM-DD" */
+  soldDate: string
+  /** What you got for ONE item, in whole cents. */
+  soldPricePerItemCents: number
+}
+
+/** What the Sell form produces: the details, plus how many of the holding's items were sold. */
+export interface NewSale extends SaleDetails {
+  quantity: number
+}
 
 /** The stack's total value and total paid on one day, saved once per day. */
 export interface StackSnapshot {
